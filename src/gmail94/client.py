@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from asyncio import get_running_loop, sleep
+from asyncio import timeout as asyncio_timeout
 from collections.abc import Mapping
 from math import isfinite
 from types import TracebackType
@@ -121,8 +122,9 @@ class Gmail94Client:
             raise Gmail94ResponseError("Gmail94 services response has invalid data")
         try:
             return TypeAdapter(list[Service]).validate_python(data)
-        except ValidationError as exc:
-            raise Gmail94ResponseError("Gmail94 services response has invalid data") from exc
+        except ValidationError:
+            pass
+        raise Gmail94ResponseError("Gmail94 services response has invalid data")
 
     async def create_otp_order(self, *, service: str) -> OTPOrder:
         resolved_service = _non_empty_string(service, "service")
@@ -168,30 +170,38 @@ class Gmail94Client:
         )
         loop = get_running_loop()
         deadline = loop.time() + resolved_timeout
+        deadline_context = asyncio_timeout(resolved_timeout)
 
-        while True:
-            try:
-                return await self.read_otp(
-                    order_id=resolved_order_id,
-                    service=resolved_service,
-                )
-            except Gmail94APIError as exc:
-                if exc.status_code != 404:
-                    raise
+        try:
+            async with deadline_context:
+                while True:
+                    try:
+                        return await self.read_otp(
+                            order_id=resolved_order_id,
+                            service=resolved_service,
+                        )
+                    except Gmail94APIError as exc:
+                        if exc.status_code != 404:
+                            raise
 
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                raise Gmail94OTPTimeoutError(resolved_order_id, resolved_timeout)
-            await sleep(min(resolved_interval, remaining))
-            if loop.time() >= deadline:
-                raise Gmail94OTPTimeoutError(resolved_order_id, resolved_timeout)
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise Gmail94OTPTimeoutError(resolved_order_id, resolved_timeout)
+                    await sleep(min(resolved_interval, remaining))
+                    if loop.time() >= deadline:
+                        raise Gmail94OTPTimeoutError(resolved_order_id, resolved_timeout)
+        except TimeoutError:
+            if deadline_context.expired():
+                raise Gmail94OTPTimeoutError(
+                    resolved_order_id, resolved_timeout
+                ) from None
+            raise
 
     @staticmethod
     def _validate_model(model: type[ModelT], data: Any, endpoint: str) -> ModelT:
         try:
             return model.model_validate(data)
-        except ValidationError as exc:
-            raise Gmail94ResponseError(
-                f"Gmail94 {endpoint} response has invalid data"
-            ) from exc
+        except ValidationError:
+            pass
+        raise Gmail94ResponseError(f"Gmail94 {endpoint} response has invalid data")
 

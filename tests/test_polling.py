@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from asyncio import CancelledError
+from asyncio import sleep as real_sleep
 from math import inf, nan
 from unittest.mock import AsyncMock, call
 
@@ -129,6 +130,26 @@ async def test_wait_for_otp_propagates_cancellation() -> None:
         client.read_otp = AsyncMock(side_effect=CancelledError())
         with pytest.raises(CancelledError):
             await client.wait_for_otp(order_id="order-1", service="facebook")
+
+
+@pytest.mark.asyncio
+async def test_wait_for_otp_timeout_bounds_an_active_read() -> None:
+    async def delayed_result(**_: str) -> OTPResult:
+        await real_sleep(0.05)
+        return OTPResult(otp="03909")
+
+    async with Gmail94Client(token=TOKEN) as client:
+        client.read_otp = AsyncMock(side_effect=delayed_result)
+        with pytest.raises(Gmail94OTPTimeoutError) as raised:
+            await client.wait_for_otp(
+                order_id="order-1",
+                service="facebook",
+                timeout=0.01,
+                poll_interval=0.01,
+            )
+
+    assert raised.value.order_id == "order-1"
+    assert raised.value.timeout == 0.01
 
 
 @pytest.mark.asyncio

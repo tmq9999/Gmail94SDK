@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import traceback
 from decimal import Decimal
 
 import httpx
@@ -142,4 +143,31 @@ async def test_extra_profile_fields_survive_model_parsing() -> None:
         profile = await client.get_profile()
 
     assert profile.model_extra == {"account_tier": "internal"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_model_validation_error_does_not_retain_secret_context() -> None:
+    respx.get(f"{BASE_URL}/profile").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "name": "khainv",
+                    "email": "google@gmail.com",
+                    "money": f"invalid-{TOKEN}",
+                },
+            },
+        )
+    )
+
+    async with Gmail94Client(token=TOKEN) as client:
+        with pytest.raises(Gmail94ResponseError) as raised:
+            await client.get_profile()
+
+    rendered = "".join(traceback.format_exception(raised.value))
+    assert TOKEN not in rendered
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
 

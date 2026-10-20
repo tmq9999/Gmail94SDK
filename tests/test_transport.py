@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, call
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -195,7 +197,11 @@ async def test_api_errors_and_logs_redact_token_everywhere(
             json={
                 "success": False,
                 "message": f"bad credential {TOKEN}",
-                "data": {"token": TOKEN, "detail": f"received={TOKEN}"},
+                "data": {
+                    "token": TOKEN,
+                    TOKEN: "echoed key",
+                    "detail": f"received={TOKEN}",
+                },
             },
         )
     )
@@ -206,4 +212,108 @@ async def test_api_errors_and_logs_redact_token_everywhere(
     rendered = f"{raised.value} {raised.value.payload} {caplog.text}"
     assert TOKEN not in rendered
     assert "[REDACTED]" in rendered
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("status_code", [200, 403])
+async def test_httpx_info_logs_redact_encoded_token_on_success_and_failure(
+    http_client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+    status_code: int,
+) -> None:
+    token = "a/b?c"
+    caplog.set_level(logging.INFO)
+    respx.get(f"{BASE_URL}/profile").mock(
+        return_value=httpx.Response(
+            status_code,
+            json={"success": status_code == 200, "data": {}},
+        )
+    )
+
+    request = Transport(BASE_URL, token, http_client, RetryConfig(max_attempts=1)).request_json(
+        "GET", "profile", idempotent=True
+    )
+    if status_code == 200:
+        await request
+    else:
+        with pytest.raises(Gmail94APIError):
+            await request
+
+    assert token not in caplog.text
+    assert quote(token, safe="") not in caplog.text
+    assert "[REDACTED]" in caplog.text
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_connection_error_does_not_retain_secret_exception_context(
+    http_client: httpx.AsyncClient,
+) -> None:
+    respx.get(f"{BASE_URL}/profile").mock(
+        side_effect=httpx.ConnectError(f"offline {BASE_URL}/profile?token={TOKEN}")
+    )
+
+    with pytest.raises(Gmail94ConnectionError) as raised:
+        await Transport(
+            BASE_URL,
+            TOKEN,
+            http_client,
+            RetryConfig(max_attempts=1),
+        ).request_json("GET", "profile", idempotent=True)
+
+    rendered = "".join(traceback.format_exception(raised.value))
+    assert TOKEN not in rendered
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_invalid_json_does_not_retain_secret_exception_context(
+    http_client: httpx.AsyncClient,
+) -> None:
+    respx.get(f"{BASE_URL}/profile").mock(
+        return_value=httpx.Response(200, text=f"not-json-{TOKEN}")
+    )
+
+    with pytest.raises(Gmail94ResponseError) as raised:
+        await make_transport(http_client).request_json("GET", "profile")
+
+    rendered = "".join(traceback.format_exception(raised.value))
+    assert TOKEN not in rendered
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_redirect_status_is_an_api_error(http_client: httpx.AsyncClient) -> None:
+    respx.get(f"{BASE_URL}/profile").mock(
+        return_value=httpx.Response(302, json={"success": True, "data": {}})
+    )
+
+    with pytest.raises(Gmail94APIError) as raised:
+        await make_transport(http_client).request_json("GET", "profile")
+
+    assert raised.value.status_code == 302
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"success": True, "status": False},
+        {"success": False, "status": True},
+    ],
+)
+async def test_contradictory_success_flags_are_response_errors(
+    http_client: httpx.AsyncClient,
+    payload: dict[str, bool],
+) -> None:
+    respx.get(f"{BASE_URL}/profile").mock(return_value=httpx.Response(200, json=payload))
+
+    with pytest.raises(Gmail94ResponseError, match="contradictory"):
+        await make_transport(http_client).request_json("GET", "profile")
 
