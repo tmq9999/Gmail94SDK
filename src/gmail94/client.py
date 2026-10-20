@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from asyncio import get_running_loop, sleep
 from collections.abc import Mapping
+from math import isfinite
 from types import TracebackType
 from typing import Any, Self, TypeVar
 
@@ -8,7 +10,12 @@ import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from .config import PollingConfig, RetryConfig
-from .exceptions import Gmail94ResponseError, Gmail94ValidationError
+from .exceptions import (
+    Gmail94APIError,
+    Gmail94OTPTimeoutError,
+    Gmail94ResponseError,
+    Gmail94ValidationError,
+)
 from .models import OTPOrder, OTPResult, Profile, Service
 from .transport import Transport
 
@@ -20,6 +27,17 @@ def _non_empty_string(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise Gmail94ValidationError(f"{name} must be a non-empty string")
     return value.strip()
+
+
+def _positive_finite(value: object, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not isfinite(value)
+        or value <= 0
+    ):
+        raise Gmail94ValidationError(f"{name} must be a positive finite number")
+    return float(value)
 
 
 class Gmail94Client:
@@ -129,6 +147,44 @@ class Gmail94Client:
             idempotent=True,
         )
         return self._validate_model(OTPResult, {"otp": payload.get("otp")}, "otp/read")
+
+    async def wait_for_otp(
+        self,
+        *,
+        order_id: str,
+        service: str,
+        timeout: float | None = None,
+        poll_interval: float | None = None,
+    ) -> OTPResult:
+        resolved_order_id = _non_empty_string(order_id, "order_id")
+        resolved_service = _non_empty_string(service, "service")
+        resolved_timeout = _positive_finite(
+            self._polling.timeout if timeout is None else timeout,
+            "timeout",
+        )
+        resolved_interval = _positive_finite(
+            self._polling.interval if poll_interval is None else poll_interval,
+            "poll_interval",
+        )
+        loop = get_running_loop()
+        deadline = loop.time() + resolved_timeout
+
+        while True:
+            try:
+                return await self.read_otp(
+                    order_id=resolved_order_id,
+                    service=resolved_service,
+                )
+            except Gmail94APIError as exc:
+                if exc.status_code != 404:
+                    raise
+
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise Gmail94OTPTimeoutError(resolved_order_id, resolved_timeout)
+            await sleep(min(resolved_interval, remaining))
+            if loop.time() >= deadline:
+                raise Gmail94OTPTimeoutError(resolved_order_id, resolved_timeout)
 
     @staticmethod
     def _validate_model(model: type[ModelT], data: Any, endpoint: str) -> ModelT:
