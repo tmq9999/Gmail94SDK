@@ -83,6 +83,31 @@ async def test_read_otp_preserves_leading_zero() -> None:
         result = await client.read_otp(order_id="order-1", service="facebook")
 
     assert result == OTPResult(otp="03909")
+    assert result.otps == []
+    assert result.is_new is None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_read_otp_exposes_live_newness_metadata() -> None:
+    respx.get(f"{BASE_URL}/otp/read").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "success": True,
+                "otp": "052678",
+                "otps": ["052678", "03909"],
+                "is_new": False,
+            },
+        )
+    )
+
+    async with Gmail94Client(token=TOKEN) as client:
+        result = await client.read_otp(order_id="order-1", service="chatgpt")
+
+    assert result.otp == "052678"
+    assert result.otps == ["052678", "03909"]
+    assert result.is_new is False
 
 
 @pytest.mark.asyncio

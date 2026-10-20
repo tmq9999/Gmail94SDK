@@ -148,7 +148,15 @@ class Gmail94Client:
             params={"order_id": resolved_order_id, "service": resolved_service},
             idempotent=True,
         )
-        return self._validate_model(OTPResult, {"otp": payload.get("otp")}, "otp/read")
+        return self._validate_model(
+            OTPResult,
+            {
+                "otp": payload.get("otp"),
+                "otps": payload.get("otps", []),
+                "is_new": payload.get("is_new"),
+            },
+            "otp/read",
+        )
 
     async def wait_for_otp(
         self,

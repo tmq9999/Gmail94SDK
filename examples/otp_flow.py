@@ -18,6 +18,8 @@ async def main() -> None:
             service=SERVICE,
         )
         print(f"OTP: {result.otp}")
+        print(f"OTP mới: {result.is_new}")
+        print(f"Tất cả OTP: {result.otps}")
 
 
 if __name__ == "__main__":

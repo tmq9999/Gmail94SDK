@@ -46,6 +46,8 @@ async def main() -> None:
             service=SERVICE,
         )
         print(f"OTP: {result.otp}")
+        print(f"OTP mới: {result.is_new}")
+        print(f"Tất cả OTP: {result.otps}")
 
 
 if __name__ == "__main__":
@@ -54,7 +56,12 @@ if __name__ == "__main__":
 
 `wait_for_otp()` gọi `read_otp()` ngay lập tức, sau đó mặc định thử lại mỗi 3 giây trong tối
 đa 120 giây khi server trả HTTP 404. OTP được giữ ở dạng `str`, vì vậy mã như `03909` không
-bị mất số 0 đầu.
+bị mất số 0 đầu. Response thực tế còn có `OTPResult.is_new` để báo mã có mới so với lần đọc
+trước hay không và `OTPResult.otps` chứa danh sách mã server đã ghi nhận. Hai trường này lần
+lượt là `None` và danh sách rỗng nếu server trả response theo mẫu cũ chỉ có `otp`.
+
+`wait_for_otp()` vẫn trả ngay khi server cung cấp một OTP, kể cả `is_new=False`; ứng dụng có
+thể kiểm tra metadata này nếu chỉ muốn chấp nhận mã mới.
 
 ## Public API
 

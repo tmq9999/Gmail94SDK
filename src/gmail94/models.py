@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _strip_non_empty(value: str) -> str:
@@ -46,6 +46,8 @@ class OTPOrder(Gmail94ResponseModel):
 
 class OTPResult(Gmail94ResponseModel):
     otp: str
+    otps: list[str] = Field(default_factory=list)
+    is_new: bool | None = None
 
     _validate_otp = field_validator("otp")(_strip_non_empty)
 
