@@ -2,17 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Self, TypeVar
 
 import httpx
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from .config import PollingConfig, RetryConfig
 from .exceptions import Gmail94ResponseError, Gmail94ValidationError
-from .models import Profile, Service
+from .models import OTPOrder, OTPResult, Profile, Service
 from .transport import Transport
 
 DEFAULT_BASE_URL = "https://gmail94.com/api"
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 def _non_empty_string(value: object, name: str) -> str:
@@ -105,8 +106,32 @@ class Gmail94Client:
         except ValidationError as exc:
             raise Gmail94ResponseError("Gmail94 services response has invalid data") from exc
 
+    async def create_otp_order(self, *, service: str) -> OTPOrder:
+        resolved_service = _non_empty_string(service, "service")
+        payload = await self._transport.request_json(
+            "GET",
+            "otp/create",
+            params={"service": resolved_service},
+            idempotent=False,
+        )
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            raise Gmail94ResponseError("Gmail94 otp/create response has invalid data")
+        return self._validate_model(OTPOrder, data, "otp/create")
+
+    async def read_otp(self, *, order_id: str, service: str) -> OTPResult:
+        resolved_order_id = _non_empty_string(order_id, "order_id")
+        resolved_service = _non_empty_string(service, "service")
+        payload = await self._transport.request_json(
+            "GET",
+            "otp/read",
+            params={"order_id": resolved_order_id, "service": resolved_service},
+            idempotent=True,
+        )
+        return self._validate_model(OTPResult, {"otp": payload.get("otp")}, "otp/read")
+
     @staticmethod
-    def _validate_model(model: type[Profile], data: Any, endpoint: str) -> Profile:
+    def _validate_model(model: type[ModelT], data: Any, endpoint: str) -> ModelT:
         try:
             return model.model_validate(data)
         except ValidationError as exc:
