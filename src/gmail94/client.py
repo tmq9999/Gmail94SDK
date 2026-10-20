@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from types import TracebackType
+from typing import Any, Self
+
+import httpx
+from pydantic import TypeAdapter, ValidationError
+
+from .config import PollingConfig, RetryConfig
+from .exceptions import Gmail94ResponseError, Gmail94ValidationError
+from .models import Profile, Service
+from .transport import Transport
+
+DEFAULT_BASE_URL = "https://gmail94.com/api"
+
+
+def _non_empty_string(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise Gmail94ValidationError(f"{name} must be a non-empty string")
+    return value.strip()
+
+
+class Gmail94Client:
+    """Asynchronous entry point for the Gmail94 API."""
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout: float | httpx.Timeout = 30.0,
+        retry: RetryConfig | None = None,
+        polling: PollingConfig | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        resolved_token = _non_empty_string(token, "token")
+        resolved_base_url = _non_empty_string(base_url, "base_url").rstrip("/")
+        self._base_url = resolved_base_url
+        self._retry = retry or RetryConfig()
+        self._polling = polling or PollingConfig()
+        self._owns_http_client = http_client is None
+        self._http_client = http_client or httpx.AsyncClient(timeout=timeout)
+        self._transport = Transport(
+            self._base_url,
+            resolved_token,
+            self._http_client,
+            self._retry,
+        )
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    @property
+    def http_client(self) -> httpx.AsyncClient:
+        return self._http_client
+
+    @property
+    def retry(self) -> RetryConfig:
+        return self._retry
+
+    @property
+    def polling(self) -> PollingConfig:
+        return self._polling
+
+    @property
+    def transport(self) -> Transport:
+        return self._transport
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._owns_http_client and not self._http_client.is_closed:
+            await self._http_client.aclose()
+
+    async def get_profile(self) -> Profile:
+        payload = await self._transport.request_json("GET", "profile", idempotent=True)
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            raise Gmail94ResponseError("Gmail94 profile response has invalid data")
+        return self._validate_model(Profile, data, "profile")
+
+    async def list_services(self) -> list[Service]:
+        payload = await self._transport.request_json(
+            "GET",
+            "services",
+            authenticated=False,
+            idempotent=True,
+        )
+        data = payload.get("data")
+        if not isinstance(data, list):
+            raise Gmail94ResponseError("Gmail94 services response has invalid data")
+        try:
+            return TypeAdapter(list[Service]).validate_python(data)
+        except ValidationError as exc:
+            raise Gmail94ResponseError("Gmail94 services response has invalid data") from exc
+
+    @staticmethod
+    def _validate_model(model: type[Profile], data: Any, endpoint: str) -> Profile:
+        try:
+            return model.model_validate(data)
+        except ValidationError as exc:
+            raise Gmail94ResponseError(
+                f"Gmail94 {endpoint} response has invalid data"
+            ) from exc
+
